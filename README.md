@@ -19,13 +19,13 @@ refactored into a reusable package.
 No PyPI package yet -- install straight from this repo:
 
 ```bash
-pip install git+https://github.com/YOUR_GITHUB_USERNAME/qkerntoolkit.git
+pip install git+https://github.com/rawan-awad/qkerntoolkit.git
 ```
 
 or for local development:
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/qkerntoolkit.git
+git clone https://github.com/rawan-awad/qkerntoolkit.git
 cd qkerntoolkit
 pip install -e ".[dev]"
 pytest tests/
@@ -40,12 +40,36 @@ Requires Python >= 3.10. Dependencies: `numpy`, `scipy`, `scikit-learn`,
 
 | name | description | trainable? |
 |---|---|---|
-| `"qsm"` | ZZFeatureMap + RealAmplitudes ansatz, weights tuned via kernel-target alignment (COBYLA) | yes |
+| `"qsm"` | data map (`data_map="zz"` default or `"z"`) composed with a RealAmplitudes ansatz, weights tuned via kernel-target alignment | yes |
 | `"zz"` | fixed ZZFeatureMap | no |
 | `"z"` | fixed ZFeatureMap | no |
 | `"pauli"` | fixed Pauli feature map (configurable Pauli strings) | no |
+| `"rx"` / `"ry"` / `"rz"` | H + single-qubit rotation per qubit, no entangler | no |
+| `"rx_cx"` / `"ry_cy"` / `"rz_cz"` | H + rotation per qubit, then a linear nearest-neighbor entangling layer (`CX`/`CY`/`CZ` respectively) | no |
+| `"rz_ry_cz"` | data and trainable weight share one layer: H, `RZ(data)`, `RY(weight)` per qubit, then a linear CZ chain | yes |
+| `"zz_prescaled"` | trainable `RZ(theta)` layer *prepended before* a fixed ZZFeatureMap, rather than an ansatz composed after it | yes |
 
 You can also pass your own `QuantumCircuit`, or a `(QuantumCircuit, trainable_parameters)` tuple.
+
+**`alignment`** -- objective used to tune trainable feature-map parameters (ignored for fixed maps):
+
+| name | description |
+|---|---|
+| `"svc_loss"` (default) | qiskit-machine-learning's `SVCLoss` |
+| `"kta"` | kernel-target alignment: normalized Frobenius inner product between the kernel matrix and the label outer-product matrix, maximized |
+
+**`svc_kwargs`** -- forwarded straight to `SVC(kernel="precomputed", **svc_kwargs)`, e.g. `svc_kwargs={"C": 5.0, "class_weight": "balanced"}`.
+
+**`scale_to_angles(X_train, X_test)`** -- a MinMax-to-`[0, 2*pi]` scaler (thin `sklearn` wrapper), exported from the package root. Worth using ahead of the `rx`/`ry`/`rz` family specifically: those encode each feature directly as a rotation angle, so raw standardized/normalized data won't land anywhere meaningful on the circle.
+
+**`kernel_backend`** -- how kernel fidelities are evaluated:
+
+| name | description |
+|---|---|
+| `"sampler"` (default) | `ComputeUncompute` + a `Sampler` primitive. Carries genuine finite-shot noise even in simulation -- this is the original notebook's behavior, and what you want if you plan to swap in a real shot-based or hardware sampler later. |
+| `"statevector"` | Exact statevector inner product, no sampling step. Useful as a noise-free baseline to compare against, or when you specifically want reproducible, deterministic kernel values. |
+
+The two give measurably different kernel matrices in practice (the sampler backend's run-to-run variation is on the order of ~1% per entry by default) -- if you're seeing noisier or less stable results with `"sampler"`, that's expected, not a bug; switch to `"statevector"` if you want determinism.
 
 **`reducer`** -- dimensionality reduction applied before the feature map:
 
@@ -56,6 +80,11 @@ You can also pass your own `QuantumCircuit`, or a `(QuantumCircuit, trainable_pa
 | `None` | skip reduction (your data must already be feature-map-sized) |
 
 You can also pass any object implementing `fit`/`transform`.
+
+`QuantumPCA` exposes `components_` (the recovered eigenvectors) and
+`explained_variance_` (each selected component's QPE-sampled marginal
+probability, which approximates its eigenvalue -- same role as sklearn
+PCA's `explained_variance_`, for building loadings/variance tables).
 
 ## Quick start
 
@@ -97,29 +126,6 @@ before you scale this up:
   closer together than `epsilon`, expect a `RuntimeError` asking you to
   refine those settings, or to drop `n_components`.
 
-## Notes on the original notebook
-
-This package started from a notebook implementing Lloyd-Mohseni-Rebentrost
-QPCA (swap test + QPE) and a trainable quantum kernel ("QSM" in this repo).
-While refactoring it into `QuantumPCA`, testing against classical PCA on
-synthetic data with a known ground truth surfaced three real bugs that are
-fixed here:
-
-1. **Phase-losing tomography.** The original per-column swap-test
-   reconstruction of `U = e^(i·ρ·t)` only recovers each eigenvector up to an
-   independent global phase (a basic limit of state tomography), which
-   silently destroyed `U`'s off-diagonal structure. Fixed by computing the
-   operator the swap test targets directly (`scipy.linalg.expm`) -- valid
-   since this is an exact classical simulation with `ρ` already in hand.
-2. **Phase wraparound in the QPE evolution time.** `t = 2π/ε` was used,
-   but since a normalized density matrix's eigenvalues lie in `[0, 1)`, the
-   standard QPE convention is a *fixed* `t = 2π`; the original formula made
-   `t` roughly `1/ε` times too large, aliasing every eigenvalue's phase many
-   times over.
-3. **Swapped qubit registers.** `DensityMatrix.tensor(a, b)` places `a` on
-   the high-index qubits and `b` on the low-index qubits -- the opposite of
-   what the circuit construction assumed for the counting vs. feature
-   registers, so gates were being applied to the wrong register entirely.
 
 All three combined to make the original QPCA step return computational
 basis vectors instead of real principal components. Each is covered by a

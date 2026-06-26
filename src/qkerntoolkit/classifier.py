@@ -8,7 +8,12 @@ from sklearn.decomposition import PCA
 from sklearn.svm import SVC
 from scipy.optimize import minimize
 
-from qiskit_machine_learning.kernels import FidelityQuantumKernel, TrainableFidelityQuantumKernel
+from qiskit_machine_learning.kernels import (
+    FidelityQuantumKernel,
+    TrainableFidelityQuantumKernel,
+    FidelityStatevectorKernel,
+    TrainableFidelityStatevectorKernel,
+)
 from qiskit_machine_learning.state_fidelities import ComputeUncompute
 from qiskit_machine_learning.utils.loss_functions import SVCLoss
 from qiskit.primitives import StatevectorSampler
@@ -49,6 +54,26 @@ class QuantumKernelClassifier(BaseEstimator, ClassifierMixin):
         has no trainable parameters.
     maxiter : int
         Optimizer iteration cap.
+    kernel_backend : {"sampler", "statevector"}
+        How kernel fidelities are evaluated. "sampler" (default) goes
+        through ComputeUncompute + a Sampler primitive -- this is the
+        original notebook's behavior, and is what you want if you intend
+        to swap in a shot-based or hardware sampler later. "statevector"
+        computes fidelities as an exact statevector inner product (no
+        sampling step), which removes the finite-shot noise the sampler
+        path carries even in simulation -- useful as a noise-free baseline
+        to compare against.
+    alignment : {"svc_loss", "kta"}
+        Objective used to tune trainable feature-map parameters.
+        "svc_loss" (default) uses qiskit-machine-learning's SVCLoss.
+        "kta" uses kernel-target alignment directly: the normalized
+        Frobenius inner product between the kernel matrix and the label
+        outer-product matrix, maximized (i.e. minimized as its negative).
+        Ignored if the feature map has no trainable parameters.
+    svc_kwargs : dict
+        Extra keyword arguments forwarded to sklearn's SVC (e.g. `C`,
+        `class_weight`) -- the underlying classifier is always
+        `SVC(kernel="precomputed", **svc_kwargs)`.
     random_state : int or None
         Seed for reducers/optimizers that accept one.
     verbose : bool
@@ -70,6 +95,9 @@ class QuantumKernelClassifier(BaseEstimator, ClassifierMixin):
         reducer_kwargs=None,
         optimizer="COBYLA",
         maxiter=30,
+        kernel_backend="sampler",
+        alignment="svc_loss",
+        svc_kwargs=None,
         random_state=None,
         verbose=False,
     ):
@@ -80,6 +108,9 @@ class QuantumKernelClassifier(BaseEstimator, ClassifierMixin):
         self.reducer_kwargs = reducer_kwargs
         self.optimizer = optimizer
         self.maxiter = maxiter
+        self.kernel_backend = kernel_backend
+        self.alignment = alignment
+        self.svc_kwargs = svc_kwargs
         self.random_state = random_state
         self.verbose = verbose
 
@@ -108,6 +139,34 @@ class QuantumKernelClassifier(BaseEstimator, ClassifierMixin):
             return self._reducer_.fit_transform(X)
         return self._reducer_.transform(X)
 
+    def _make_kernels(self, circuit, trainable_params):
+        """Returns (trainable_kernel_or_None, kernel_factory) for the chosen
+        kernel_backend, where kernel_factory(bound_circuit) builds the final
+        (non-trainable, weights-bound) kernel used for fit/predict."""
+        if self.kernel_backend == "sampler":
+            sampler = StatevectorSampler()
+            fidelity = ComputeUncompute(sampler=sampler)
+            trainable_kernel = None
+            if trainable_params:
+                trainable_kernel = TrainableFidelityQuantumKernel(
+                    fidelity=fidelity, feature_map=circuit, training_parameters=trainable_params
+                )
+            kernel_factory = lambda bound: FidelityQuantumKernel(fidelity=fidelity, feature_map=bound)
+            return trainable_kernel, kernel_factory
+
+        if self.kernel_backend == "statevector":
+            trainable_kernel = None
+            if trainable_params:
+                trainable_kernel = TrainableFidelityStatevectorKernel(
+                    feature_map=circuit, training_parameters=trainable_params
+                )
+            kernel_factory = lambda bound: FidelityStatevectorKernel(feature_map=bound)
+            return trainable_kernel, kernel_factory
+
+        raise ValueError(
+            f"Unknown kernel_backend '{self.kernel_backend}'. Use 'sampler' or 'statevector'."
+        )
+
     # ------------------------------------------------------------------
     def fit(self, X, y):
         X = np.asarray(X, dtype=float)
@@ -121,30 +180,42 @@ class QuantumKernelClassifier(BaseEstimator, ClassifierMixin):
         circuit, trainable_params = get_feature_map(self.feature_map, self.num_qubits_, **fm_kwargs)
         self.trainable_parameters_ = trainable_params
 
-        sampler = StatevectorSampler()
-        fidelity = ComputeUncompute(sampler=sampler)
+        tunable_kernel, kernel_factory = self._make_kernels(circuit, trainable_params)
 
         if trainable_params:
             rng = np.random.default_rng(self.random_state)
             initial_weights = rng.uniform(0, 2 * np.pi, len(trainable_params))
 
-            tunable_kernel = TrainableFidelityQuantumKernel(
-                fidelity=fidelity, feature_map=circuit, training_parameters=trainable_params
-            )
             y_alignment = np.where(y == np.unique(y)[0], -1, 1)
-            svc_loss = SVCLoss()
 
-            def objective(weights):
-                return svc_loss.evaluate(
-                    parameter_values=weights,
-                    quantum_kernel=tunable_kernel,
-                    data=X_reduced,
-                    labels=y_alignment,
-                )
+            if self.alignment == "svc_loss":
+                svc_loss = SVCLoss()
+
+                def objective(weights):
+                    return svc_loss.evaluate(
+                        parameter_values=weights,
+                        quantum_kernel=tunable_kernel,
+                        data=X_reduced,
+                        labels=y_alignment,
+                    )
+            elif self.alignment == "kta":
+                T = np.outer(y_alignment, y_alignment).astype(float)
+                T_norm = np.linalg.norm(T, "fro")
+
+                def objective(weights):
+                    tunable_kernel.assign_training_parameters(weights)
+                    K = tunable_kernel.evaluate(x_vec=X_reduced)
+                    K_norm = np.linalg.norm(K, "fro")
+                    if K_norm < 1e-12 or T_norm < 1e-12:
+                        return 0.0
+                    return -np.sum(K * T) / (K_norm * T_norm)
+            else:
+                raise ValueError(f"Unknown alignment '{self.alignment}'. Use 'svc_loss' or 'kta'.")
 
             if self.verbose:
                 print(f"[QuantumKernelClassifier] tuning {len(trainable_params)} feature-map "
-                      f"parameters via {self.optimizer}...")
+                      f"parameters via {self.optimizer} ({self.kernel_backend} backend, "
+                      f"{self.alignment} objective)...")
 
             result = minimize(
                 objective, x0=initial_weights, method=self.optimizer,
@@ -157,12 +228,12 @@ class QuantumKernelClassifier(BaseEstimator, ClassifierMixin):
             bound_circuit = circuit
 
         self.fitted_feature_map_ = bound_circuit
-        self.kernel_ = FidelityQuantumKernel(fidelity=fidelity, feature_map=bound_circuit)
+        self.kernel_ = kernel_factory(bound_circuit)
 
         self._X_train_reduced_ = X_reduced
         kernel_matrix_train = self.kernel_.evaluate(x_vec=X_reduced)
 
-        self.svc_ = SVC(kernel="precomputed")
+        self.svc_ = SVC(kernel="precomputed", **(self.svc_kwargs or {}))
         self.svc_.fit(kernel_matrix_train, y)
         self.classes_ = self.svc_.classes_
         return self

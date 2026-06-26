@@ -12,7 +12,7 @@ license: mit
 
 # qkerntoolkit demo
 
-Interactive demo for [qkerntoolkit](https://github.com/Rawan-Awad/qkerntoolkit):
+Interactive demo for [qkerntoolkit](https://github.com/rawan-awad/qkerntoolkit):
 swap quantum feature maps (`qsm`, `zz`, `z`, `pauli`) and dimensionality
 reducers (`pca`, `qpca`, `none`) and compare train/test accuracy on a small
 subsample of a toy dataset.

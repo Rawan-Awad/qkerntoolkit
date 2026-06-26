@@ -228,10 +228,11 @@ class QuantumPCA:
         # eigenvector if it's not already (near-)represented by one we kept.
         selected_bitstrings = []
         selected_vectors = []
+        selected_probs = []
         for bs in top_bitstrings:
             if len(selected_bitstrings) >= self.n_components:
                 break
-            reduced_dm, _ = collapsed_states[bs]
+            reduced_dm, p = collapsed_states[bs]
             _, vecs = np.linalg.eigh(reduced_dm.data)
             candidate = vecs[:, -1]
             is_duplicate = any(
@@ -240,6 +241,7 @@ class QuantumPCA:
             if not is_duplicate:
                 selected_bitstrings.append(bs)
                 selected_vectors.append(candidate)
+                selected_probs.append(p)
 
         top_bitstrings = selected_bitstrings
 
@@ -260,6 +262,11 @@ class QuantumPCA:
             components[:, k] = vecs[:, -1]
 
         self.components_ = components.real
+        # Marginal probability of each selected counting-register outcome
+        # approximates that component's eigenvalue (Lloyd et al.: a
+        # mixed-state input ρ yields outcome i with probability ≈ λ_i),
+        # giving a QPCA analogue of sklearn PCA's explained_variance_.
+        self.explained_variance_ = np.array(selected_probs)
         self.num_register_qubits_ = num_register_qubits
         return self
 

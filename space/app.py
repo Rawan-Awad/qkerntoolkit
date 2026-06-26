@@ -35,7 +35,7 @@ def _load_dataset(name, random_state):
     return X, y
 
 
-def run_demo(dataset_name, feature_map, reducer, n_components, maxiter, epsilon, n_shots, seed):
+def run_demo(dataset_name, feature_map, reducer, n_components, maxiter, epsilon, n_shots, kernel_backend, seed):
     seed = int(seed)
     X, y = _load_dataset(dataset_name, seed)
 
@@ -61,6 +61,7 @@ def run_demo(dataset_name, feature_map, reducer, n_components, maxiter, epsilon,
         n_components=int(n_components),
         reducer_kwargs=reducer_kwargs,
         maxiter=int(maxiter),
+        kernel_backend=kernel_backend,
         random_state=seed,
     )
 
@@ -118,13 +119,19 @@ with gr.Blocks(title="qkerntoolkit demo") as demo:
                 value="Breast Cancer (real data)", label="Dataset",
             )
             feature_map = gr.Dropdown(
-                ["qsm", "zz", "z", "pauli"], value="qsm", label="Feature map",
-                info="'qsm' is trainable (ZZFeatureMap + RealAmplitudes, tuned via kernel-target alignment); the rest are fixed encodings.",
+                ["qsm", "zz", "z", "pauli", "rx", "ry", "rz", "rx_cx", "ry_cy", "rz_cz",
+                 "rz_ry_cz", "zz_prescaled"],
+                value="qsm", label="Feature map",
+                info="'qsm', 'rz_ry_cz', and 'zz_prescaled' are trainable; the rest are fixed encodings.",
             )
             reducer = gr.Dropdown(
                 ["pca", "qpca", "none"], value="pca", label="Dimensionality reducer",
             )
             n_components = gr.Slider(2, 6, value=3, step=1, label="n_components")
+            kernel_backend = gr.Radio(
+                ["sampler", "statevector"], value="sampler", label="Kernel backend",
+                info="'sampler' carries real finite-shot noise; 'statevector' is exact/deterministic.",
+            )
         with gr.Column():
             maxiter = gr.Slider(1, 40, value=15, step=1, label="Optimizer iterations (qsm only)")
             epsilon = gr.Slider(0.05, 0.3, value=0.1, step=0.01, label="QPE epsilon (qpca only)")
@@ -137,7 +144,7 @@ with gr.Blocks(title="qkerntoolkit demo") as demo:
 
     run_button.click(
         run_demo,
-        inputs=[dataset_name, feature_map, reducer, n_components, maxiter, epsilon, n_shots, seed],
+        inputs=[dataset_name, feature_map, reducer, n_components, maxiter, epsilon, n_shots, kernel_backend, seed],
         outputs=[output_text, output_plot],
     )
 
