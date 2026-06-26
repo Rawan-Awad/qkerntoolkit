@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qkerntoolkit"
+version = "0.1.0"
+description = "Switchable quantum feature maps (QSM, ZZ, Z, Pauli) and dimensionality reducers (QuantumPCA / classical PCA) behind a single scikit-learn-style classifier."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Your Name" }
+]
+dependencies = [
+    "numpy",
+    "scipy",
+    "scikit-learn",
+    "qiskit>=1.0",
+    "qiskit-aer",
+    "qiskit-machine-learning>=0.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+
+[project.urls]
+Homepage = "https://github.com/YOUR_GITHUB_USERNAME/qkerntoolkit"
+
+[tool.setuptools.packages.find]
+where = ["src"]

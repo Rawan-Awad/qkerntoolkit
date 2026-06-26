@@ -1,0 +1,8 @@
+gradio>=4.0
+matplotlib
+numpy
+scipy
+scikit-learn
+qiskit>=1.0
+qiskit-aer
+qiskit-machine-learning>=0.7
