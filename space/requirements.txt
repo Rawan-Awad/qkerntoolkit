@@ -1,6 +1,6 @@
-gradio==4.44.1
 starlette<1.0
 audioop-lts
+huggingface_hub<1.0
 matplotlib
 numpy
 scipy
