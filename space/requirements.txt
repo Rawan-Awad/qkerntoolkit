@@ -7,3 +7,4 @@ scikit-learn
 qiskit>=1.0
 qiskit-aer
 qiskit-machine-learning>=0.7
+huggingface_hub<1.0
